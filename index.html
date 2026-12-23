@@ -196,7 +196,7 @@
     const refine = (size, total, mask) => {
       if (!size) return 0;
       let best = 0, bestScore = -1;
-      for (let c = size; c <= Math.min(Math.floor(size * 1.6), total); c++) {
+      for (let c = size; c <= Math.min(size + 2, total); c++) {
         if (total % c) continue;
         let empty = 0, lines = 0;
         for (let x = c; x < total; x += c) { lines++; if (!mask[x]) empty++; }
@@ -234,12 +234,13 @@
     if (w % cw || h % ch) f.push(["bad", `Sheet ${w}×${h} is not divisible by cell ${cw}×${ch}: ${w % cw ? w % cw + " px left over horizontally" : ""}${w % cw && h % ch ? ", " : ""}${h % ch ? h % ch + " px left over vertically" : ""}. The last column/row of frames is clipped.`]);
     // 1 px gaps / padding: fully transparent lines at the cell edges
     const { rows: rowMask, cols: cm } = emptyLines();
-    let gapCols = 0, gapRows = 0;
-    for (let x = cw; x < w; x += cw) if (!cm[x]) gapCols++;
-    for (let y = ch; y < h; y += ch) if (!rowMask[y]) gapRows++;
+    let gapCols = 0, gapRows = 0, seamCols = 0, seamRows = 0;
+    for (let x = cw; x < w; x += cw) { seamCols++; if (!cm[x]) gapCols++; }
+    for (let y = ch; y < h; y += ch) { seamRows++; if (!rowMask[y]) gapRows++; }
     if (cm[0] || rowMask[0] || cm[w - 1] || rowMask[h - 1]) f.push(["warn", `The outermost pixel row or column of the sheet is fully transparent: the sheet may have 1 px padding or spacing.`]);
-    if (gapCols || gapRows) f.push(["warn", `${gapCols} of ${Math.max(0, cols - 1)} column seams and ${gapRows} of ${Math.max(0, rows - 1)} row seams fall on fully transparent lines. That is normal when frames do not touch the cell edge, but check that no 1 px gap shifts the grid.`]);
-    if (!isPow2(w) || !isPow2(h)) f.push(["warn", `Sheet ${w}×${h} is not power-of-two (${isPow2(w) ? "width is" : "width is not"}${!isPow2(w) && !isPow2(h) ? ", " : ""}${isPow2(h) ? "height is" : "height is not"}). Fine for modern GPUs; some texture compression presets and older platforms want POT.`]);
+    if (gapCols || gapRows) f.push(["warn", `${gapCols} of ${seamCols} column seams and ${gapRows} of ${seamRows} row seams fall on fully transparent lines. That is normal when frames do not touch the cell edge, but check that no 1 px gap shifts the grid.`]);
+    const notPot = [isPow2(w) ? "" : "width", isPow2(h) ? "" : "height"].filter(Boolean);
+    if (notPot.length) f.push(["warn", `Sheet ${w}×${h} is not power-of-two: ${notPot.join(" and ")} ${notPot.length > 1 ? "are" : "is"} not a power of two. Fine for modern GPUs; some texture compression presets and older platforms want POT.`]);
     const over = Math.max(w, h) > 8192 ? 8192 : Math.max(w, h) > 4096 ? 4096 : 0;
     if (over) f.push(["bad", `Sheet is ${w}×${h}, larger than ${over}×${over}. Many GPUs and import presets cap textures at 4096 or 8192; split the atlas.`]);
     const empties = frames.filter((x) => x.empty);
