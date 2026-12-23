@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprite sheet grid inspector - detect, check and export frames (Canvas 2D)</title>
+<meta name="description" content="A dependency-free Canvas 2D sprite sheet inspector: drop a PNG, auto-detect the uniform cell grid, list every frame with index, offset and size, spot padding and empty frames, and export a TexturePacker-style JSON frame table. Nothing is uploaded.">
+<style>
+  :root { color-scheme: light; --ink:#1d232b; --mute:#5b6673; --line:#d9dee4; --bg:#f6f7f9; --bad:#b42318; --ok:#1b7f4d; --warn:#9a6700; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:#fff; }
+  header, main, footer { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+  header { padding-top: 28px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 22px 0 8px; }
+  .sub { color: var(--mute); margin: 0; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 22px; margin-top: 22px; align-items: start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: var(--bg); }
+  #drop { border: 2px dashed #a9b3bf; border-radius: 10px; padding: 14px; text-align: center; background: #fff; cursor: pointer; }
+  #drop.over { border-color: var(--ok); background: #eefaf3; }
+  #drop p { margin: 6px 0 0; color: var(--mute); font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+  label { font-size: 13px; color: var(--mute); }
+  input[type=number] { width: 78px; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button.primary { background: #1f5eff; border-color: #1f5eff; color: #fff; }
+  canvas { max-width: 100%; height: auto; display: block; background: repeating-conic-gradient(#e6e9ed 0 25%, #fff 0 50%) 0 0 / 16px 16px; border: 1px solid var(--line); border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; background: #fff; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { position: sticky; top: 0; background: #fff; }
+  #frames { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .scroll { overflow-x: auto; }
+  #flags li { margin: 3px 0; }
+  .bad { color: var(--bad); } .warn { color: var(--warn); } .ok { color: var(--ok); }
+  code, pre { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; max-height: 260px; margin: 0; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; font-size: 14px; }
+  .kv dt { color: var(--mute); } .kv dd { margin: 0; font-weight: 600; }
+  footer { color: var(--mute); font-size: 13px; padding: 26px 20px 40px; border-top: 1px solid var(--line); margin-top: 28px; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sprite sheet grid inspector</h1>
+  <p class="sub">Drop a PNG, get the cell grid detected, check every frame and export a TexturePacker-style JSON table. Canvas 2D only, no libraries, nothing uploaded.</p>
+</header>
+<main class="grid">
+  <section>
+    <div id="drop" tabindex="0" role="button" aria-label="Choose a sprite sheet PNG">
+      <strong>Drop a sprite sheet PNG here</strong> or click to choose a file
+      <p>A sample sheet is already loaded below so you can try everything without a file.</p>
+      <input id="file" type="file" accept="image/png,image/webp,image/*" hidden>
+    </div>
+    <h2>Sheet <span id="sheetName" class="sub"></span></h2>
+    <canvas id="sheetCanvas" width="256" height="128" aria-label="Sprite sheet with detected grid overlay"></canvas>
+    <div class="row">
+      <label>Cell width <input id="cw" type="number" min="1" step="1" value="64"></label>
+      <label>Cell height <input id="ch" type="number" min="1" step="1" value="64"></label>
+      <label>Frame count <input id="fc" type="number" min="0" step="1" value="8"></label>
+      <button id="detect">Re-detect grid</button>
+      <button id="reset" class="primary">Apply cell size</button>
+    </div>
+    <p class="sub">Leave frame count at 0 to use every cell in the grid.</p>
+
+    <h2>Detected grid</h2>
+    <dl class="kv card">
+      <dt>Sheet size</dt><dd id="kSheet">–</dd>
+      <dt>Cell size</dt><dd id="kCell">–</dd>
+      <dt>Columns × rows</dt><dd id="kGrid">–</dd>
+      <dt>Frame count</dt><dd id="kFrames">–</dd>
+    </dl>
+
+    <h2>Problems found</h2>
+    <ul id="flags"><li>Loading…</li></ul>
+
+    <h2>Frames</h2>
+    <div class="scroll"><div id="frames">
+      <table>
+        <thead><tr><th>#</th><th>x</th><th>y</th><th>w</th><th>h</th><th>BBox x / y</th><th>BBox w × h</th><th>Alpha</th><th>Preview</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div></div>
+
+    <h2>Export</h2>
+    <div class="row">
+      <button id="dl">Download JSON</button>
+      <button id="copy">Copy JSON</button>
+      <label><input id="trimmed" type="checkbox" checked> use trimmed bounding boxes as <code>frame</code></label>
+    </div>
+    <pre id="json"></pre>
+  </section>
+  <aside class="card">
+    <h2 style="margin-top:0">How the detection works</h2>
+    <ol style="padding-left: 18px; margin: 0; font-size: 14px; color: var(--mute)">
+      <li>The image is drawn to a canvas and its alpha channel read once with <code>getImageData</code>.</li>
+      <li>Every row and column that is fully transparent across the whole sheet is marked as empty.</li>
+      <li>The runs of non-empty lines between them give the frame bands; the cell size is the largest band stride, rounded up to the gap.</li>
+      <li>Each frame's bounding box is the tight rectangle of non-transparent pixels inside its cell.</li>
+    </ol>
+    <p style="font-size:13px;color:var(--mute)">Detection assumes one uniform grid. Trimmed or irregular sheets need a manual cell size, or a tool that slices each frame.</p>
+  </aside>
+</main>
+<footer>
+  <p>Built by Terry Long, who also builds <a href="https://spritesheetgen.com/sprite-sheet-cutter/">SpriteSheetGen</a>. For sheets that are not a clean grid, use the <a href="https://spritesheetgen.com/sprite-sheet-cutter/">sprite sheet cutter</a> or the <a href="https://spritesheetgen.com/sprite-sheet-maker/">sprite sheet maker</a>; engine-side notes are in the <a href="https://spritesheetgen.com/guides/godot-4-sprite-sheet-workflow/">Godot 4 sprite sheet workflow guide</a>. Source: <a href="https://github.com/terror668/spritesheetgen-sheet-inspector">spritesheetgen-sheet-inspector</a> (MIT).</p>
+</footer>
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const cv = $("sheetCanvas"), ctx = cv.getContext("2d");
+  const state = { name: "sample", width: 0, height: 0, alpha: null, cw: 64, ch: 64, fc: 0, frames: [], flags: [], trimmed: true };
+
+  function isPow2(n) { return n > 0 && (n & (n - 1)) === 0; }
+
+  // ---- sample sheet: 4x2 grid of 64x64 frames, drawn procedurally ----
+  function makeSample() {
+    const c = document.createElement("canvas"); c.width = 256; c.height = 128;
+    const g = c.getContext("2d");
+    for (let i = 0; i < 8; i++) {
+      const ox = (i % 4) * 64, oy = Math.floor(i / 4) * 64;
+      const squash = [0, 0.25, 0.6, 1, 0.6, 0.25, 0, 0][i];          // bounce curve
+      const w = 40 + 14 * squash, h = 40 - 16 * squash;
+      const x = ox + 32 - w / 2, y = oy + 56 - h;
+      g.fillStyle = i === 6 ? "rgba(120,200,90,0)" : "#6cc04a";     // frame 6 left empty on purpose
+      g.beginPath();
+      g.moveTo(x, y + h * 0.5);
+      g.bezierCurveTo(x, y - h * 0.15, x + w, y - h * 0.15, x + w, y + h * 0.5);
+      g.lineTo(x + w, y + h - 6);
+      g.quadraticCurveTo(x + w / 2, y + h + 3, x, y + h - 6);
+      g.closePath(); g.fill();
+      if (i !== 6) {
+        g.fillStyle = "#fff"; g.beginPath(); g.arc(x + w * 0.32, y + h * 0.42, 5, 0, Math.PI * 2); g.arc(x + w * 0.68, y + h * 0.42, 5, 0, Math.PI * 2); g.fill();
+        g.fillStyle = "#222"; g.beginPath(); g.arc(x + w * 0.34, y + h * 0.44, 2.4, 0, Math.PI * 2); g.arc(x + w * 0.7, y + h * 0.44, 2.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+    return c;
+  }
+
+  // ---- pixel access ----
+  function readAlpha(source, w, h, name) {
+    cv.width = w; cv.height = h;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(source, 0, 0);
+    const a = ctx.getImageData(0, 0, w, h).data;
+    const alpha = new Uint8Array(w * h);
+    for (let i = 0, p = 3; i < alpha.length; i++, p += 4) alpha[i] = a[p];
+    Object.assign(state, { name, width: w, height: h, alpha });
+  }
+
+  // ---- grid detection ----
+  // Mark rows / columns that contain no pixel with alpha > threshold.
+  function emptyLines() {
+    const { width: w, height: h, alpha } = state;
+    const rows = new Uint8Array(h), cols = new Uint8Array(w);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (alpha[y * w + x] > 8) { rows[y] = 1; cols[x] = 1; }
+    }
+    return { rows, cols };
+  }
+
+  // Split a line-occupancy array into runs of occupied lines, then return the
+  // stride between run starts. The most common stride is the cell size; the
+  // first run's start is the padding/offset.
+  function runs(mask) {
+    const out = []; let start = -1;
+    for (let i = 0; i <= mask.length; i++) {
+      const on = i < mask.length && mask[i];
+      if (on && start < 0) start = i;
+      if (!on && start >= 0) { out.push({ start, end: i }); start = -1; }
+    }
+    return out;
+  }
+  function stride(list) {
+    const counts = new Map();
+    for (let i = 1; i < list.length; i++) {
+      const d = list[i].start - list[i - 1].start;
+      counts.set(d, (counts.get(d) || 0) + 1);
+    }
+    let best = 0, bestN = -1;
+    for (const [d, n] of counts) if (n > bestN || (n === bestN && d < best)) { best = d; bestN = n; }
+    return { stride: best, pad: list.length ? list[0].start : 0 };
+  }
+
+  function detectGrid() {
+    const { width: w, height: h, alpha } = state;
+    const res = { cw: 0, ch: 0, cols: 0, rows: 0, method: "none" };
+    // Candidate cell sizes: divisors of the sheet; score each by how evenly the
+    // transparent seams fall on cell boundaries.
+    const { rows, cols } = emptyLines();
+    const colRuns = runs(cols), rowRuns = runs(rows);
+    if (colRuns.length > 1) res.cw = stride(colRuns).stride;
+    if (rowRuns.length > 1) res.ch = stride(rowRuns).stride;
+    // Refine: choose the smallest divisor >= detected stride whose multiples are mostly empty lines.
+    const refine = (size, total, mask) => {
+      if (!size) return 0;
+      let best = 0, bestScore = -1;
+      for (let c = size; c <= Math.min(size + 2, total); c++) {
+        if (total % c) continue;
+        let empty = 0, lines = 0;
+        for (let x = c; x < total; x += c) { lines++; if (!mask[x]) empty++; }
+        const score = empty / lines;
+        if (score > bestScore) { bestScore = score; best = c; }
+      }
+      return best || size;
+    };
+    if (res.cw) res.cw = refine(res.cw, w, cols);
+    if (res.ch) res.ch = refine(res.ch, h, rows);
+    res.cols = res.cw ? Math.floor(w / res.cw) : 0;
+    res.rows = res.ch ? Math.floor(h / res.ch) : 0;
+    if (res.cw && res.ch) res.method = "seams";
+    return res;
+  }
+
+  // ---- frames ----
+  function analyse() {
+    const { width: w, height: h, alpha, cw, ch } = state;
+    const cols = Math.floor(w / cw), rows = Math.floor(h / ch);
+    const total = state.fc > 0 ? Math.min(state.fc, cols * rows) : cols * rows;
+    const frames = [];
+    for (let i = 0; i < total; i++) {
+      const cx = (i % cols) * cw, cy = Math.floor(i / cols) * ch;
+      let minX = cw, minY = ch, maxX = -1, maxY = -1;
+      for (let y = cy; y < Math.min(cy + ch, h); y++) for (let x = cx; x < Math.min(cx + cw, w); x++) {
+        if (alpha[y * w + x] > 8) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+      }
+      const empty = maxX < 0;
+      frames.push({ index: i, x: cx, y: cy, w: cw, h: ch,
+        bbox: empty ? null : { x: minX - cx, y: minY - cy, w: maxX - minX + 1, h: maxY - minY + 1 }, empty });
+    }
+    state.frames = frames;
+    const f = [];
+    if (w % cw || h % ch) f.push(["bad", `Sheet ${w}×${h} is not divisible by cell ${cw}×${ch}: ${w % cw ? w % cw + " px left over horizontally" : ""}${w % cw && h % ch ? ", " : ""}${h % ch ? h % ch + " px left over vertically" : ""}. The last column/row of frames is clipped.`]);
+    // 1 px gaps / padding: fully transparent lines at the cell edges
+    const { rows, cols: cm } = emptyLines();
+    let gapCols = 0, gapRows = 0;
+    for (let x = cw; x < w; x += cw) if (!cm[x]) gapCols++;
+    for (let y = ch; y < h; y += ch) if (!rows[y]) gapRows++;
+    if (cm[0] || rows[0] || cm[w - 1] || rows[h - 1]) f.push(["warn", `The outermost pixel row or column of the sheet is fully transparent: the sheet may have 1 px padding or spacing.`]);
+    if (gapCols || gapRows) f.push(["warn", `${gapCols} of ${Math.max(0, cols - 1)} column seams and ${gapRows} of ${Math.max(0, rows - 1)} row seams fall on fully transparent lines. That is normal when frames do not touch the cell edge, but check that no 1 px gap shifts the grid.`]);
+    if (!isPow2(w) || !isPow2(h)) f.push(["warn", `Sheet ${w}×${h} is not power-of-two (${isPow2(w) ? "width is" : "width is not"}${!isPow2(w) && !isPow2(h) ? ", " : ""}${isPow2(h) ? "height is" : "height is not"}). Fine for modern GPUs; some texture compression presets and older platforms want POT.`]);
+    const over = Math.max(w, h) > 8192 ? 8192 : Math.max(w, h) > 4096 ? 4096 : 0;
+    if (over) f.push(["bad", `Sheet is ${w}×${h}, larger than ${over}×${over}. Many GPUs and import presets cap textures at 4096 or 8192; split the atlas.`]);
+    const empties = frames.filter((x) => x.empty);
+    if (empties.length) f.push(["warn", `${empties.length} frame${empties.length > 1 ? "s have" : " has"} no visible pixel: ${empties.map((x) => "#" + x.index).join(", ")}.`]);
+    if (!f.length) f.push(["ok", "No problems found for this cell size."]);
+    state.flags = f;
+  }
+
+  // ---- rendering ----
+  function render() {
+    const { width: w, height: h, cw, ch, frames, flags } = state;
+    const scale = Math.min(3, 900 / w, 480 / h);
+    cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
+    cv.style.width = cv.width + "px";
+    ctx.imageSmoothingEnabled = false;
+    // re-draw from stored alpha is lossy; keep the source image
+    if (state.source) ctx.drawImage(state.source, 0, 0, cv.width, cv.height);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(31,94,255,0.55)";
+    for (let x = cw; x < w; x += cw) { ctx.beginPath(); ctx.moveTo(Math.round(x * scale) + 0.5, 0); ctx.lineTo(Math.round(x * scale) + 0.5, cv.height); ctx.stroke(); }
+    for (let y = ch; y < h; y += ch) { ctx.beginPath(); ctx.moveTo(0, Math.round(y * scale) + 0.5); ctx.lineTo(cv.width, Math.round(y * scale) + 0.5); ctx.stroke(); }
+    ctx.strokeStyle = "#ff8c00"; ctx.fillStyle = "rgba(31,94,255,0.85)"; ctx.font = "11px system-ui";
+    for (const fr of frames) {
+      if (fr.bbox) ctx.strokeRect(Math.round((fr.x + fr.bbox.x) * scale) - 0.5, Math.round((fr.y + fr.bbox.y) * scale) - 0.5, Math.round(fr.bbox.w * scale) + 1, Math.round(fr.bbox.h * scale) + 1);
+      if (fr.empty) { ctx.fillStyle = "rgba(180,35,24,0.35)"; ctx.fillRect(fr.x * scale, fr.y * scale, fr.w * scale, fr.h * scale); ctx.fillStyle = "rgba(31,94,255,0.85)"; }
+      ctx.fillText(String(fr.index), fr.x * scale + 3, fr.y * scale + 12);
+    }
+    $("kSheet").textContent = `${w} × ${h} px`;
+    $("kCell").textContent = `${cw} × ${ch} px`;
+    $("kGrid").textContent = `${Math.floor(w / cw)} × ${Math.floor(h / ch)}`;
+    $("kFrames").textContent = String(frames.length);
+    $("tbody").innerHTML = frames.map((fr) => `<tr${fr.empty ? ' class="bad"' : ""}><td>${fr.index}</td><td>${fr.x}</td><td>${fr.y}</td><td>${fr.w}</td><td>${fr.h}</td><td>${fr.bbox ? fr.bbox.x + " / " + fr.bbox.y : "–"}</td><td>${fr.bbox ? fr.bbox.w + " × " + fr.bbox.h : "–"}</td><td>${fr.empty ? "empty" : fr.bbox.w === fr.w && fr.bbox.h === fr.h ? "fills cell" : "trimmed"}</td><td></td></tr>`).join("");
+    const tds = $("tbody").querySelectorAll("tr");
+    frames.forEach((fr, i) => {
+      const c = document.createElement("canvas"); const k = 28 / Math.max(fr.w, fr.h);
+      c.width = Math.max(1, Math.round(fr.w * k)); c.height = Math.max(1, Math.round(fr.h * k));
+      c.title = `frame ${fr.index}`;
+      const g = c.getContext("2d"); g.imageSmoothingEnabled = false;
+      if (state.source) g.drawImage(state.source, fr.x, fr.y, Math.min(fr.w, w - fr.x), Math.min(fr.h, h - fr.y), 0, 0, c.width, c.height);
+      tds[i].lastElementChild.appendChild(c);
+    });
+    $("flags").innerHTML = flags.map(([cls, msg]) => `<li class="${cls}">${msg}</li>`).join("");
+    $("json").textContent = exportJSON();
+    window.__inspector = { width: w, height: h, cw, ch, cols: Math.floor(w / cw), rows: Math.floor(h / ch), frames: frames.length, flags: flags.length };
+  }
+
+  function exportJSON() {
+    const { frames, name } = state;
+    return JSON.stringify({
+      frames: frames.map((fr) => {
+        const r = state.trimmed && fr.bbox ? fr.bbox : { x: 0, y: 0, w: fr.w, h: fr.h };
+        return { filename: `${name}_${String(fr.index).padStart(2, "0")}.png`, frame: { x: fr.x + r.x, y: fr.y + r.y, w: r.w, h: r.h },
+          rotated: false, trimmed: !!(state.trimmed && fr.bbox && (r.w !== fr.w || r.h !== fr.h)),
+          spriteSourceSize: { x: r.x, y: r.y, w: fr.w, h: fr.h }, sourceSize: { w: fr.w, h: fr.h } };
+      }),
+      meta: { image: `${name}.png`, format: "RGBA8888", size: { w: state.width, h: state.height }, scale: "1", generator: "spritesheetgen-sheet-inspector" }
+    }, null, 2);
+  }
+
+  function update(inputs) {
+    if (inputs) { state.cw = Math.max(1, +$("cw").value || 1); state.ch = Math.max(1, +$("ch").value || 1); state.fc = Math.max(0, +$("fc").value | 0); }
+    analyse(); render();
+  }
+
+  function load(source, w, h, name) {
+    state.source = source; state.fc = 0;
+    readAlpha(source, w, h, name);
+    const g = detectGrid();
+    if (g.cw && g.ch) { state.cw = g.cw; state.ch = g.ch; }
+    $("cw").value = state.cw; $("ch").value = state.ch; $("fc").value = 0;
+    $("sheetName").textContent = `(${name}, ${w}×${h})`;
+    update();
+  }
+
+  function loadFile(file) {
+    if (!file || !/^image\//.test(file.type)) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); load(img, img.naturalWidth, img.naturalHeight, file.name.replace(/\.[^.]+$/, "")); };
+    img.onerror = () => { URL.revokeObjectURL(url); $("flags").innerHTML = '<li class="bad">Could not decode this file as an image.</li>'; };
+    img.src = url;
+  }
+
+  // ---- wiring ----
+  const drop = $("drop");
+  drop.addEventListener("click", () => $("file").click());
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } });
+  $("file").addEventListener("change", (e) => loadFile(e.target.files[0]));
+  ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => loadFile(e.dataTransfer.files[0]));
+  ["cw", "ch", "fc"].forEach((id) => $(id).addEventListener("change", () => update(true)));
+  $("reset").addEventListener("click", () => update(true));
+  $("detect").addEventListener("click", () => { const g = detectGrid(); if (g.cw && g.ch) { state.cw = g.cw; state.ch = g.ch; } $("cw").value = state.cw; $("ch").value = state.ch; update(); });
+  $("trimmed").addEventListener("change", () => { state.trimmed = $("trimmed").checked; $("json").textContent = exportJSON(); });
+  $("dl").addEventListener("click", () => { const blob = new Blob([exportJSON()], { type: "application/json" }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${state.name}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); });
+  $("copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(exportJSON()); } catch (e) { /* clipboard needs a secure context or permission; the Download button still works */ } });
+
+  window.addEventListener("error", (e) => { window.__inspectorError = String(e.message || e.error); });
+
+  load(makeSample(), 256, 128, "sample");
+})();
+</script>
+</body>
+</html>
