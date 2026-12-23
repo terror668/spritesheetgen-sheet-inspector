@@ -196,7 +196,7 @@
     const refine = (size, total, mask) => {
       if (!size) return 0;
       let best = 0, bestScore = -1;
-      for (let c = size; c <= Math.min(size + 2, total); c++) {
+      for (let c = size; c <= Math.min(Math.floor(size * 1.6), total); c++) {
         if (total % c) continue;
         let empty = 0, lines = 0;
         for (let x = c; x < total; x += c) { lines++; if (!mask[x]) empty++; }
